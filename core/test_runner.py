@@ -26,10 +26,6 @@ class TestRunnerWorker(QThread):
         try:
             browser.start()
             total = len(self.test_cases)
-            
-            for i, test_case in enumerate(self.test_cases):
-                if not self._is_running:
-                    break
 
             for i, test_case in enumerate(self.test_cases):
                 if not self._is_running:

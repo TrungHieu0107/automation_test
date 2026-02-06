@@ -4,95 +4,110 @@ import subprocess
 from PySide6.QtWidgets import QMessageBox, QProgressDialog, QApplication
 from PySide6.QtCore import Qt
 
-def set_playwright_env():
-    """Forces Playwright to use global cache instead of looking for bundled binaries."""
-    # "0" tells Playwright to look in %USERPROFILE%/AppData/Local/ms-playwright
-    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = "0"
 
-def install_browsers(parent=None):
+def set_playwright_env():
     """
-    Installs Playwright browsers (Chromium) using a subprocess call.
-    Works in both script and frozen (PyInstaller) modes.
+    Ensures PLAYWRIGHT_BROWSERS_PATH is NOT overridden, so Playwright
+    uses its default location: %LOCALAPPDATA%/ms-playwright on Windows.
+    """
+    os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
+
+
+def check_browser_installed() -> bool:
+    """
+    Returns True if a Playwright Chromium browser is installed in the
+    default location (%LOCALAPPDATA%\\ms-playwright).
+    """
+    local_app_data = os.environ.get("LOCALAPPDATA", "")
+    if not local_app_data:
+        return False
+
+    ms_pw_dir = os.path.join(local_app_data, "ms-playwright")
+    if not os.path.isdir(ms_pw_dir):
+        return False
+
+    for entry in os.listdir(ms_pw_dir):
+        if entry.startswith("chromium-"):
+            chrome_exe = os.path.join(
+                ms_pw_dir, entry, "chrome-win64", "chrome.exe"
+            )
+            if os.path.isfile(chrome_exe):
+                return True
+    return False
+
+
+def install_browsers(parent=None) -> bool:
+    """
+    Installs Playwright Chromium browser via subprocess.
+    Shows a progress dialog. Returns True on success.
     """
     set_playwright_env()
-    
-    dialog = QProgressDialog("Installing browser usage components... Please wait.", None, 0, 0, parent)
-    dialog.setWindowTitle("First Time Setup")
+
+    dialog = QProgressDialog(
+        "Downloading Chromium browser... This may take a few minutes.",
+        None, 0, 0, parent,
+    )
+    dialog.setWindowTitle("First-Time Setup")
     dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
     dialog.setCancelButton(None)
     dialog.setMinimumDuration(0)
     dialog.show()
     QApplication.processEvents()
-    
+
     success = False
     error_msg = ""
-    
+
     try:
-        # Determine how to call playwright
-        # In a frozen app, sys.executable is the .exe. It usually can't run "-m playwright".
-        # We need to rely on the 'playwright' library being in the path or use the python environment if available.
-        # IF the app is standalone, it doesn't have a python environment.
-        
-        # However, Playwright has a python function to install!
-        # from playwright.main import main
-        # But that's internal.
-        
-        # Recommended PyInstaller approach:
-        # 1. Ship the browsers (bloats size).
-        # 2. Ask user to install.
-        # 3. Use `subprocess.call` to `playwright.exe` IF check if it's shipped? 
-        
-        # Actually, the simplest fix that works for 99% of cases:
-        # Just run the python driver logic. 
-        # If we can't run "playwright install" easily from frozen app without bundling the CLI,
-        # we might have to rely on the user having done it or use the API calls directly if possible.
-        
-        # Let's try to find if we can import the driver manager directly.
-        # playwright._impl._driver.compute_driver_executable() ...
-        
-        # ALTERNATIVE: Use the driver command line directly if we can find it.
-        # But 'playwright install' is just a wrapper around the driver binary.
-        
-        # HACK: If we are just solving the 'path' issue, setting the ENV VAR is usually enough
-        # IF the user has run 'playwright install' globally once on their machine.
-        # If they haven't (fresh machine), we need to install.
-        
-        # Let's assume we can run the command using `subprocess.run` if 'playwright' is in PATH?
-        # Probably not.
-        
-        # Let's try running: [sys.executable, "-m", "playwright", "install", "chromium"]
-        # It MIGHT work in --onedir if all deps are there.
-        
-        cmd = [sys.executable, "-m", "playwright", "install", "chromium"]
-        if getattr(sys, 'frozen', False):
-            # In compiled app, we might not be able to rely on this.
-            # But let's try.
-            pass
-            
-        process = subprocess.run(cmd, capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform=='win32' else 0)
-        
+        if getattr(sys, "frozen", False):
+            # PyInstaller frozen app: use the bundled Playwright driver directly
+            import playwright
+
+            driver_dir = os.path.join(os.path.dirname(playwright.__file__), "driver")
+            node_exe = os.path.join(driver_dir, "node.exe")
+            cli_js = os.path.join(driver_dir, "package", "cli.js")
+            if os.path.isfile(node_exe) and os.path.isfile(cli_js):
+                cmd = [node_exe, cli_js, "install", "chromium"]
+            else:
+                raise FileNotFoundError(
+                    "Playwright driver not found in frozen bundle. "
+                    "Please run 'playwright install chromium' manually."
+                )
+        else:
+            cmd = [sys.executable, "-m", "playwright", "install", "chromium"]
+
+        process = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            creationflags=(
+                subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            ),
+        )
+
         if process.returncode == 0:
             success = True
         else:
             error_msg = process.stderr or process.stdout
-            
+
+    except subprocess.TimeoutExpired:
+        error_msg = "Browser download timed out after 5 minutes."
     except Exception as e:
         error_msg = str(e)
-    
+
     dialog.close()
-    
+
     if not success:
-        # If automatic install failed, show instruction (Fallback)
         msg = (
             f"Could not automatically install browser components.\n\n"
             f"Error: {error_msg}\n\n"
             "Please open a terminal and run:\n"
-            "playwright install chromium"
+            "  playwright install chromium"
         )
         if parent:
             QMessageBox.critical(parent, "Setup Failed", msg)
         else:
             print(msg)
         return False
-        
+
     return True

@@ -113,7 +113,23 @@ class MainWindow(QMainWindow):
     def run_tests(self):
         if not self.test_cases:
             return
-            
+
+        # Safety-net: verify browser is available before starting
+        from automation.installer import check_browser_installed, install_browsers
+        if not check_browser_installed():
+            reply = QMessageBox.question(
+                self,
+                "Browser Not Found",
+                "Chromium browser is not installed.\n"
+                "Would you like to install it now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                if not install_browsers(parent=self):
+                    return
+            else:
+                return
+
         # UI Reset
         self.table.setRowCount(0)
         self.txt_logs.clear()
